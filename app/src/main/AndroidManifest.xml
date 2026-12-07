@@ -91,6 +91,12 @@
             android:authorities="${applicationId}.launcherimg"
             android:exported="true" />
 
+        <!-- Live TV fork: channels and guide (no stream addresses) for NuvioBox Home; GuideProvider checks the caller. -->
+        <provider
+            android:name=".livetv.home.GuideProvider"
+            android:authorities="${applicationId}.guide"
+            android:exported="true" />
+
         <receiver
             android:name=".core.sync.androidtv.TvChannelBootReceiver"
             android:exported="true">
