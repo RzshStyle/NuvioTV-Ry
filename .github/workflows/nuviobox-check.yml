@@ -1,0 +1,79 @@
+name: NuvioBox Check (TV)
+
+# Builds claude/nuviobox-* branches (no release is published). The APK is a run artifact.
+on:
+  push:
+    branches: ['claude/nuviobox-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuviobox-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: vpn-android/native/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Write app keys
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+        run: |
+          : > keys.properties
+          add() { if [ -n "$2" ]; then echo "$1=$2" >> keys.properties; fi; }
+          add NUVIO_SUPABASE_URL "https://api.nuvio.tv"
+          add NUVIO_SUPABASE_ANON_KEY "sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
+          add TMDB_API_KEY "$TMDB_API_KEY"
+          add TRAKT_CLIENT_ID "$TRAKT_CLIENT_ID"
+          add TRAKT_CLIENT_SECRET "$TRAKT_CLIENT_SECRET"
+          add INTRODB_API_URL "https://api.introdb.app/"
+          cp keys.properties local.properties
+          cp keys.properties local.dev.properties
+          rm keys.properties
+          echo "Keys set:"; cut -d= -f1 local.properties
+
+      - name: Signing (the project's public fork keystore)
+        run: |
+          cp keystore/livetv-fork.jks "$RUNNER_TEMP/key.jks"
+          {
+            echo "NUVIO_RELEASE_STORE_FILE=$RUNNER_TEMP/key.jks"
+            echo "NUVIO_RELEASE_KEY_ALIAS=livetv"
+            echo "NUVIO_RELEASE_KEY_PASSWORD=livetvfork"
+            echo "NUVIO_RELEASE_STORE_PASSWORD=livetvfork"
+          } >> "$GITHUB_ENV"
+
+      - name: Build APK
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew :app:assembleFullRelease --stacktrace --console=plain \
+            -PlivetvBuildNumber=${{ github.run_number }} \
+            -PlivetvVersionName=ry.${{ github.run_number }} 2>&1 | tee build.log
+
+      - name: Errors
+        if: failure()
+        run: grep -nE '^e: |error:|What went wrong' -A3 build.log | head -100 || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NuvioPlus-TV
+          path: app/build/outputs/apk/full/release/*.apk
+          retention-days: 7
