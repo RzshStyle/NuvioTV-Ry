@@ -408,6 +408,8 @@ open class MainActivity : ComponentActivity() {
     lateinit var rewatchConsentRepository: SimklRewatchConsentRepository
 
     private val pendingDeepLinkUrl = MutableStateFlow<String?>(null)
+    /** Live TV fork: the profile NuvioBox Home asked to open as (its "Who's Watching"). */
+    private val requestedProfileId = MutableStateFlow<Int?>(null)
     private val pendingLaunchIntent = MutableStateFlow<Intent?>(null)
 
     private lateinit var jankStats: JankStats
@@ -499,6 +501,7 @@ open class MainActivity : ComponentActivity() {
         val launchSeason = intent?.getIntExtra("season", -1)?.takeIf { it >= 0 }
         val launchEpisode = intent?.getIntExtra("episode", -1)?.takeIf { it >= 0 }
         val launchEpisodeTitle = intent?.getStringExtra("episodeTitle")
+        captureProfileRequest(intent)
         captureDeepLinkIntent(intent)
 
         setContent {
@@ -554,18 +557,50 @@ open class MainActivity : ComponentActivity() {
             }
             var profilePinStates by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
 
+            // Live TV fork: whether profilePinStates is known (for opening as NuvioBox Home's profile).
+            var pinStatesKnown by remember { mutableStateOf(false) }
             LaunchedEffect(authState, profiles) {
                 if (authState is AuthState.FullAccount) {
                     profileSyncService.pullProfileLockStates()
-                        .onSuccess { profilePinStates = it }
+                        .onSuccess {
+                            profilePinStates = it
+                            pinStatesKnown = true
+                            com.nuvio.tv.livetv.home.NuvioBoxFeeds.rememberLocks(this@MainActivity, it)
+                        }
                         .onFailure { profilePinStates = emptyMap() }
                 } else {
                     profilePinStates = emptyMap()
+                    pinStatesKnown = true
+                    com.nuvio.tv.livetv.home.NuvioBoxFeeds.rememberLocks(this@MainActivity, emptyMap())
                 }
             }
 
             val activeProfileHasPin = remember(activeProfileId, profilePinStates) {
                 profilePinStates[activeProfileId] == true
+            }
+
+            // Live TV fork: open as the profile NuvioBox Home picked. A profile with a PIN (or one
+            // whose PIN state isn't known yet) still goes through the picker.
+            val requestedProfile by requestedProfileId.collectAsState()
+            LaunchedEffect(requestedProfile, profiles, pinStatesKnown) {
+                val id = requestedProfile ?: return@LaunchedEffect
+                if (profiles.none { it.id == id }) return@LaunchedEffect   // the list may still be loading
+                if (!pinStatesKnown) {
+                    // Give the PIN check a few seconds, then let the picker decide.
+                    kotlinx.coroutines.delay(4_000)
+                    if (!pinStatesKnown) requestedProfileId.value = null
+                    return@LaunchedEffect
+                }
+                requestedProfileId.value = null
+                if (profilePinStates[id] == true) return@LaunchedEffect
+                val switching = hasSelectedProfileThisSession && activeProfileId != id
+                if (activeProfileId != id) profileManager.setActiveProfile(id)
+                if (switching) startupSession++
+                if (!hasSelectedProfileThisSession) {
+                    splashTriggered = true
+                    hasSelectedProfileThisSession = true
+                    if (authManager.authState.value is AuthState.FullAccount) startupSyncService.requestSyncNow()
+                }
             }
 
             var profileSwitchedManually by remember { mutableStateOf(false) }
@@ -1649,13 +1684,37 @@ open class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        captureProfileRequest(intent)
         captureDeepLinkIntent(intent)
         captureLaunchIntent(intent)
     }
 
     private fun captureDeepLinkIntent(intent: Intent?) {
-        val url = intent?.dataString?.trim()?.takeIf(String::isNotBlank) ?: return
+        val raw = intent?.dataString?.trim()?.takeIf(String::isNotBlank) ?: return
+        // Live TV fork: the profile part is for captureProfileRequest, not the link itself.
+        val url = stripProfileParam(raw)
+        // nuvio://open on its own: just open the app (as the profile asked for).
+        if (url == "nuvio://open" || url == "nuvio://open/") return
         pendingDeepLinkUrl.value = url
+    }
+
+    /** Live TV fork: NuvioBox Home opens links as the profile picked in its "Who's Watching". */
+    private fun captureProfileRequest(intent: Intent?) {
+        intent ?: return
+        val fromExtra = intent.getIntExtra(com.nuvio.tv.livetv.home.NuvioBoxFeeds.EXTRA_PROFILE, -1).takeIf { it > 0 }
+        val fromLink = intent.data?.takeIf { it.isHierarchical }
+            ?.getQueryParameter(com.nuvio.tv.livetv.home.NuvioBoxFeeds.EXTRA_PROFILE)?.toIntOrNull()?.takeIf { it > 0 }
+        (fromExtra ?: fromLink)?.let { requestedProfileId.value = it }
+    }
+
+    private fun stripProfileParam(url: String): String {
+        val key = com.nuvio.tv.livetv.home.NuvioBoxFeeds.EXTRA_PROFILE
+        if (!url.contains("$key=")) return url
+        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return url
+        if (!uri.isHierarchical) return url
+        val b = uri.buildUpon().clearQuery()
+        uri.queryParameterNames.filter { it != key }.forEach { n -> uri.getQueryParameters(n).forEach { v -> b.appendQueryParameter(n, v) } }
+        return b.build().toString()
     }
 
     private fun captureLaunchIntent(intent: Intent?) {

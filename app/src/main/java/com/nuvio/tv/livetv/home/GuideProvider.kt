@@ -22,6 +22,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  *  content://<app id>.guide/channels           key, name, number, group_id, group_name, logo, tvg_id, favorite
  *  content://<app id>.guide/programs?from=&to=  channel_key, start, stop, title, episode, category
  *     (optional &channels=key1,key2 or &group=<group id>; times in epoch ms; at most 12 hours)
+ *  content://<app id>.guide/profiles           id, name, color, avatar_url, active, locked
+ *  content://<app id>.guide/continue?profile=N  kind, title, subtitle, poster, image, progress, link, last_watched
+ *     (that profile's own Continue Watching, as the app last saved it; link is an intent: URI)
+ *  content://<app id>.guide/sports             id, state, sport, league, start, title, status, away_*, home_*,
+ *     channel, mine, link   (games on now and later today, from the Sports hub)
+ *
+ * Opening any of them with the Intent extra "nuviobox_profile" (or ?nuviobox_profile=N on a
+ * nuvio:// link) opens as that profile, without the profile picker, unless it has a PIN.
  *
  * Only the home screens in [ALLOWED] may read it (and this app itself).
  */
@@ -33,6 +41,9 @@ class GuideProvider : ContentProvider() {
         matcher = UriMatcher(UriMatcher.NO_MATCH).apply {
             addURI(authority, "channels", CHANNELS)
             addURI(authority, "programs", PROGRAMS)
+            addURI(authority, "profiles", PROFILES)
+            addURI(authority, "continue", CONTINUE)
+            addURI(authority, "sports", SPORTS)
         }
         return true
     }
@@ -90,6 +101,10 @@ class GuideProvider : ContentProvider() {
                     }
                 }
             }
+            PROFILES -> NuvioBoxFeeds.profiles(context!!, entry().profileManager())
+            CONTINUE -> NuvioBoxFeeds.continueWatching(context!!, uri.getQueryParameter("profile")?.toIntOrNull()
+                ?: entry().profileManager().activeProfileId.value)
+            SPORTS -> NuvioBoxFeeds.sports(context!!)
             else -> null
         }
     }
@@ -104,6 +119,9 @@ class GuideProvider : ContentProvider() {
         val ALLOWED = setOf("local.nuviobox.home")
         const val CHANNELS = 1
         const val PROGRAMS = 2
+        const val PROFILES = 3
+        const val CONTINUE = 4
+        const val SPORTS = 5
         const val MINUTE = 60_000L
         const val HOUR = 60 * MINUTE
         val CHANNEL_COLUMNS = arrayOf("key", "name", "number", "group_id", "group_name", "logo", "tvg_id", "favorite")
