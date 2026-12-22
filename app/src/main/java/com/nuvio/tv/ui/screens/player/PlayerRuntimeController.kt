@@ -686,6 +686,7 @@ class PlayerRuntimeController(
     internal var mpvSurfaceWaitTicks: Int = 0
     internal var mpvIdleActiveTicks: Int = 0
     internal var mpvStartupStallTicks: Int = 0
+    internal val mpvStallWatch = MpvStallWatch()
     internal var mpvStartupAbsoluteTicks: Int = 0
     internal var mpvLastDemuxerCacheSec: Double = 0.0
     internal var mpvActivePlaylistEntryId: Long? = null

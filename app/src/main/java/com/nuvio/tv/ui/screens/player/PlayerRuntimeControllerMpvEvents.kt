@@ -133,6 +133,7 @@ internal fun PlayerRuntimeController.registerMpvEventRelay(view: NuvioMpvSurface
     mpvLastErrorLogLine = null
     mpvLastFileError = null
     resetMpvStartupWatchdog()
+    mpvStallWatch.reset()
     // Changes that happened before the relay was attached are not replayed.
     markMpvTracksStale()
     val relay = MpvEventRelay(this, mpvEventRelayEpoch)
@@ -357,6 +358,29 @@ internal fun PlayerRuntimeController.maybeRecoverStuckMpv(view: NuvioMpvSurfaceV
     return true
 }
 
+/** Loads the film again, from where it was, when its source stopped sending data. Returns true when it did. */
+internal fun PlayerRuntimeController.maybeRecoverStalledMpv(
+    view: NuvioMpvSurfaceView,
+    positionMs: Long
+): Boolean {
+    val waiting = hasRenderedFirstFrame &&
+        _uiState.value.error == null && !isReleasingPlayer && !mpvErrorRecoveryArmed && !isInBackground &&
+        !userPausedManually && !view.hasPendingInitialMedia &&
+        view.isPlayingNow() && !view.isEofReached() && !view.isIdleActive() && !view.isLiveStreamNow() &&
+        (view.isPausedForCacheNow() || view.isCoreIdleNow())
+    val stalled = mpvStallWatch.isStalled(
+        nowMs = android.os.SystemClock.elapsedRealtime(),
+        waiting = waiting,
+        positionMs = positionMs,
+        cacheSec = view.demuxerCacheDurationSec()
+    )
+    if (!stalled) return false
+    Log.w(PlayerRuntimeController.TAG, "MPV got no data for ${MpvStallWatch.TIMEOUT_MS} ms")
+    mpvStallWatch.reset()
+    handleMpvPlaybackError(source = "stalled")
+    return true
+}
+
 internal fun PlayerRuntimeController.maybeRunMpvStartupWatchdog(view: NuvioMpvSurfaceView) {
     if (hasRenderedFirstFrame) return
 
@@ -442,6 +466,7 @@ internal fun PlayerRuntimeController.scheduleMpvStableProgressReset() {
         if (hasRenderedFirstFrame &&
             isUsingMpvEngine() &&
             isPlaybackCurrentlyPlaying() &&
+            !mpvStallWatch.isWaiting &&
             !mpvErrorRecoveryArmed &&
             _uiState.value.error == null
         ) {

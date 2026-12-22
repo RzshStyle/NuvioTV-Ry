@@ -380,6 +380,10 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                         currentPositionMs = pos,
                         durationMs = playerDuration
                     )
+                    if (maybeRecoverStalledMpv(view, pos)) {
+                        delay(500)
+                        continue
+                    }
                     val playingNow = view.isPlayingNow()
                     subtitleCueTracker.updateText(view.currentSubtitleText())
                     val cacheBuffering = view.isPausedForCacheNow() || view.isCoreIdleNow()
