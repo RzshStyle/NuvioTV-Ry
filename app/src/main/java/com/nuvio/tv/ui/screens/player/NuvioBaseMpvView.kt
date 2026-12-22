@@ -15,6 +15,10 @@ abstract class NuvioBaseMpvView(context: Context, attrs: AttributeSet?) : Surfac
     val mpv: MPV
         get() = mpvInstance ?: MPV(context).also { mpvInstance = it }
 
+    /** Whether [mpv]'s core still answers; null until the first [initialize] and after [destroy]. */
+    internal var coreGate: MpvCoreGate? = null
+        private set
+
     private var filePath: String? = null
 
     private var voInUse: String = "gpu"
@@ -23,6 +27,8 @@ abstract class NuvioBaseMpvView(context: Context, attrs: AttributeSet?) : Surfac
         mpv.setConfigDir(configDir)
         mpv.setCacheDir(cacheDir)
         initOptions()
+        val instance = mpv
+        coreGate = MpvCoreGate { instance.getPropertyBoolean("pause") }
         postInitOptions()
         mpv.setOptionString("force-window", "no")
         mpv.setOptionString("idle", "once")
@@ -32,8 +38,14 @@ abstract class NuvioBaseMpvView(context: Context, attrs: AttributeSet?) : Surfac
 
     fun destroy() {
         holder.removeCallback(this)
-        mpvInstance?.close()
+        val instance = mpvInstance
+        val gate = coreGate
+        // A stuck instance is closed in the background; a new one can start meanwhile.
         mpvInstance = null
+        coreGate = null
+        if (instance != null) {
+            if (gate != null) gate.close { instance.close() } else instance.close()
+        }
     }
 
     protected abstract fun initOptions()
@@ -69,9 +81,14 @@ abstract class NuvioBaseMpvView(context: Context, attrs: AttributeSet?) : Surfac
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         Log.w(TAG, "detaching surface")
-        mpv.setPropertyString("vo", "null")
-        mpv.setPropertyString("force-window", "no")
-        mpv.detachSurface()
+        val instance = mpvInstance ?: return
+        val detach = {
+            instance.setPropertyString("vo", "null")
+            instance.setPropertyString("force-window", "no")
+            instance.detachSurface()
+        }
+        val gate = coreGate
+        if (gate != null) gate.run { detach() } else detach()
     }
 
     companion object {

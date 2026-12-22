@@ -369,6 +369,10 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                         }
                         return@launch
                     }
+                    if (maybeRecoverStuckMpv(view)) {
+                        delay(500)
+                        continue
+                    }
                     val pos = view.currentPositionMs().coerceAtLeast(0L)
                     val playerDuration = view.durationMs().coerceAtLeast(0L)
                     applyPendingMpvSeekIfNeeded(

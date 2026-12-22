@@ -123,7 +123,8 @@ jobs:
           ./gradlew :app:testFullDebugUnitTest --console=plain \
             --tests '*StreamSizeLimitTest' --tests '*StreamAutoPlaySelectorTest' \
             --tests '*StreamQualityRankTest' --tests '*SourceFallbackTest' \
-            --tests '*StreamSourceRecoveryTest' --tests '*DirectDebridStream*' 2>&1 | tee test.log
+            --tests '*StreamSourceRecoveryTest' --tests '*DirectDebridStream*' \
+            --tests '*.player.Mpv*' 2>&1 | tee test.log
 
       - name: Errors
         if: failure()

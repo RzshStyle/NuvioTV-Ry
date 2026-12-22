@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
  * They always feed skip intro, and reach the UI only while the chapters setting is on, the same as
  * on ExoPlayer. Turning the setting on mid-stream reads them again on the next tick.
  */
-internal fun PlayerRuntimeController.refreshMpvChapters(view: NuvioMpvSurfaceView) {
+internal suspend fun PlayerRuntimeController.refreshMpvChapters(view: NuvioMpvSurfaceView) {
     val showChapters = _uiState.value.chaptersEnabled
     if (mpvChaptersStreamUrl == currentStreamUrl &&
         skipDetectionChapters.isNotEmpty() &&
@@ -18,8 +18,9 @@ internal fun PlayerRuntimeController.refreshMpvChapters(view: NuvioMpvSurfaceVie
     ) {
         return
     }
-    val chapters = PlayerChapters.normalize(view.readChapters())
-    if (chapters.isEmpty()) return
+    val streamUrl = currentStreamUrl
+    val chapters = PlayerChapters.normalize(view.readOffMainThread { view.readChapters(it) }.orEmpty())
+    if (chapters.isEmpty() || mpvView !== view || currentStreamUrl != streamUrl) return
     mpvChaptersStreamUrl = currentStreamUrl
     if (showChapters) _uiState.update { it.copy(chapters = chapters) }
     onChaptersLoaded(chapters)

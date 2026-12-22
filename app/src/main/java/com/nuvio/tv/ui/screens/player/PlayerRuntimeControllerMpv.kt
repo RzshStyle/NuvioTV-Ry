@@ -416,7 +416,7 @@ internal fun PlayerRuntimeController.updateMpvAvailableTracks() {
     mpvTrackRefreshInProgress = true
     mpvTrackRefreshJob = scope.launch {
         try {
-            val snapshot = view.readTrackSnapshot()
+            val snapshot = view.readOffMainThread { view.readTrackSnapshot(it) } ?: return@launch
             if (!isUsingMpvEngine() || mpvView !== view || currentStreamUrl != streamUrlAtRefresh) return@launch
             applyMpvTrackSnapshot(snapshot)
             refreshMpvChapters(view)

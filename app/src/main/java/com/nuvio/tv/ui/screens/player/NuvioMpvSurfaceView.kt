@@ -12,6 +12,8 @@ import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToLong
@@ -29,7 +31,10 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : NuvioBaseMpvView(context, attrs) {
 
+    @Volatile
     private var initialized = false
+    @Volatile
+    private var observed = MpvPropertyCache()
     private val playbackFailure = AtomicReference<String?>(null)
     private val failureObserver = object : MPV.EventObserver {
         override fun event(eventId: Int, data: MPVNode) {
@@ -56,6 +61,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     private var hardwareDecodeMode: MpvHardwareDecodeMode = MpvHardwareDecodeMode.AUTO_SAFE
     private var hi10pGnextSoftwareFallbackActive = false
     private var appliedHi10pGnextSoftwareFallback: Boolean? = null
+    @Volatile
     private var cachedTrackList: MpvTrackListCache? = null
     private var currentAspectMode: AspectMode = AspectMode.ORIGINAL
     private var pendingAspectRetryCount = 0
@@ -75,6 +81,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     fun ensureInitialized() {
         if (initialized) return
         Utils.copyAssets(context)
+        observed = MpvPropertyCache().also { mpv.addObserver(it) }
         initialize(
             configDir = context.filesDir.path,
             cacheDir = context.cacheDir.path
@@ -221,33 +228,59 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         }
     }
 
+    /** Runs [action] on mpv now, or once its core answers again, so a stuck mpv never holds up the caller. */
+    private fun withMpv(action: (MPV) -> Unit) {
+        if (!initialized) return
+        val instance = mpv
+        coreGate?.run { action(instance) }
+    }
+
+    /** False while mpv's core gives no answer: calls that wait for a result are skipped then. */
+    fun isResponsive(): Boolean = initialized && coreGate?.isResponsive() == true
+
+    /** True once mpv's core has given no answer for [MpvCoreGate.STUCK_TIMEOUT_MS]. Never waits. */
+    fun isCoreStuck(): Boolean =
+        initialized && (coreGate?.unresponsiveMs() ?: 0L) >= MpvCoreGate.STUCK_TIMEOUT_MS
+
+    fun isIdleActive(): Boolean = initialized && observed.boolean("idle-active") == true
+
+    /** Reads that wait for mpv many times over run here, off the main thread. */
+    suspend fun <T> readOffMainThread(read: (MPV) -> T): T? {
+        if (!initialized) return null
+        // [read] keeps to this instance: the view may already have moved on to a new one.
+        val instance = mpv
+        val executor = coreGate?.executor?.takeIf { !it.isShutdown } ?: return null
+        return withContext(executor.asCoroutineDispatcher()) { if (initialized) read(instance) else null }
+    }
+
     fun setPaused(paused: Boolean) {
         if (!initialized) return
-        mpv.setPropertyBoolean("pause", paused)
+        observed.put("pause", paused)
+        withMpv { it.setPropertyBoolean("pause", paused) }
     }
 
     fun isPlayingNow(): Boolean {
         if (!initialized) return false
-        return mpv.getPropertyBoolean("pause") == false
+        return observed.boolean("pause") == false
     }
 
     fun isPausedForCacheNow(): Boolean {
         if (!initialized) return false
-        return mpv.getPropertyBoolean("paused-for-cache") == true
+        return observed.boolean("paused-for-cache") == true
     }
 
     fun demuxerCacheDurationSec(): Double {
         if (!initialized) return 0.0
-        return mpv.getPropertyDouble("demuxer-cache-duration") ?: 0.0
+        return observed.double("demuxer-cache-duration") ?: 0.0
     }
 
     fun isCoreIdleNow(): Boolean {
         if (!initialized) return false
-        return mpv.getPropertyBoolean("core-idle") == true
+        return observed.boolean("core-idle") == true
     }
 
     fun markMediaRequested(url: String) {
-        val path = if (initialized) mpv.getPropertyString("path") else null
+        val path = if (initialized) observed.string("path") else null
         pathAtMediaRequest = mpvPathBaselineForRequest(url, requestedMediaUrl, pathAtMediaRequest, path)
         requestedMediaUrl = url
     }
@@ -261,37 +294,38 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         return isMpvPositionFromMediaRequest(
             requestedUrl = requestedMediaUrl,
             pathAtRequest = pathAtMediaRequest,
-            currentPath = mpv.getPropertyString("path")
+            currentPath = observed.string("path")
         )
     }
 
     fun isEofReached(): Boolean {
         if (!initialized) return false
-        return mpv.getPropertyBoolean("eof-reached") == true
+        return observed.boolean("eof-reached") == true
     }
 
     fun seekToMs(positionMs: Long) {
         if (!initialized) return
         val seconds = (positionMs.coerceAtLeast(0L) / 1000.0)
-        mpv.setPropertyDouble("time-pos", seconds)
+        observed.put(MPV_TIME_POS_PROPERTY, seconds)
+        withMpv { it.setPropertyDouble("time-pos", seconds) }
     }
 
     /** Exact even when the file was loaded with `hr-seek=no`, where [seekToMs] lands on a keyframe. */
     fun seekToMsExact(positionMs: Long) {
         if (!initialized) return
         val seconds = String.format(Locale.US, "%.3f", positionMs.coerceAtLeast(0L) / 1000.0)
-        runCatching { mpv.command("seek", seconds, "absolute+exact") }
-            .onFailure { Log.w(TAG, "Exact seek failed: ${it.message}") }
+        observed.put(MPV_TIME_POS_PROPERTY, positionMs.coerceAtLeast(0L) / 1000.0)
+        withMpv { it.command("seek", seconds, "absolute+exact") }
     }
 
     fun currentSubtitleText(): String? {
         if (!initialized) return null
-        return mpv.getPropertyString(MPV_SUB_TEXT_PROPERTY)
+        return observed.string(MPV_SUB_TEXT_PROPERTY)
     }
 
     fun syncStyledSubtitles(enabled: Boolean): String? {
         styledSubtitlesEnabled = enabled
-        if (!initialized) return null
+        if (!isResponsive()) return null
         return runCatching {
             val codec = mpv.getPropertyString("current-tracks/sub/codec")?.lowercase(Locale.US)
             val isAss = isAssSubtitleCodec(codec)
@@ -311,39 +345,37 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
 
     fun currentPositionMs(): Long {
         if (!initialized) return 0L
-        val timePos = mpv.getPropertyDouble("time-pos/full")
-            ?: mpv.getPropertyDouble("time-pos")
-            ?: 0.0
+        val timePos = observed.double(MPV_TIME_POS_PROPERTY) ?: 0.0
         val seconds = mpvPlaybackPositionSec(
             timePosSec = timePos,
-            audioPtsSec = mpv.getPropertyDouble("audio-pts"),
-            seeking = mpv.getPropertyBoolean("seeking") == true,
-            audioDelaySec = mpv.getPropertyDouble("audio-delay") ?: 0.0
+            audioPtsSec = observed.double("audio-pts"),
+            seeking = observed.boolean("seeking") == true,
+            audioDelaySec = observed.double("audio-delay") ?: 0.0
         )
         return (seconds * 1000.0).roundToLong().coerceAtLeast(0L)
     }
 
     fun durationMs(): Long {
         if (!initialized) return 0L
-        val seconds = mpv.getPropertyDouble("duration/full") ?: 0.0
+        val seconds = observed.double("duration/full") ?: 0.0
         return (seconds * 1000.0).roundToLong().coerceAtLeast(0L)
     }
 
     /** Live HLS/DASH in mpv is typically reported as not seekable. VOD HLS is seekable. */
     fun isLiveStreamNow(): Boolean {
         if (!initialized) return false
-        return mpv.getPropertyBoolean("seekable") == false
+        return observed.boolean("seekable") == false
     }
 
     fun hasVideoTrackSelectedNow(): Boolean {
         if (!initialized) return false
-        val vid = mpv.getPropertyString("vid")?.trim()
+        val vid = observed.string("vid")?.trim()
         return !vid.isNullOrBlank() && !vid.equals("no", ignoreCase = true)
     }
 
     fun setPlaybackSpeed(speed: Float) {
         if (!initialized) return
-        mpv.setPropertyDouble("speed", speed.toDouble())
+        withMpv { it.setPropertyDouble("speed", speed.toDouble()) }
     }
 
     fun applyAudioAmplificationDb(db: Int) {
@@ -352,7 +384,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         val linearScale = 10.0.pow(clampedDb / 20.0)
         val targetVolumePercent = (100.0 * linearScale).coerceIn(0.0, MPV_MAX_VOLUME_PERCENT)
         runCatching {
-            mpv.setPropertyDouble("volume", targetVolumePercent)
+            withMpv { it.setPropertyDouble("volume", targetVolumePercent) }
         }.onFailure {
             Log.w(TAG, "Failed to apply audio amplification on mpv (db=$clampedDb): ${it.message}")
         }
@@ -367,9 +399,11 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
             .distinct()
         runCatching {
             // Empty value resets language preference back to default behavior.
-            mpv.setPropertyString("alang", normalized.joinToString(","))
-            // Re-run automatic audio selection with the latest preferences.
-            mpv.setPropertyString("aid", "auto")
+            withMpv {
+                it.setPropertyString("alang", normalized.joinToString(","))
+                // Re-run automatic audio selection with the latest preferences.
+                it.setPropertyString("aid", "auto")
+            }
         }.onFailure {
             Log.w(TAG, "Failed to set audio language preference: ${it.message}")
         }
@@ -379,7 +413,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         hardwareDecodeMode = mode
         if (!initialized || hi10pGnextSoftwareFallbackActive) return
         runCatching {
-            mpv.setPropertyString("hwdec", mode.toMpvHwdecValue())
+            withMpv { it.setPropertyString("hwdec", mode.toMpvHwdecValue()) }
         }.onFailure {
             Log.w(TAG, "Failed to apply mpv hardware decode mode ($mode): ${it.message}")
         }
@@ -403,7 +437,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     fun setSubtitleDelayMs(delayMs: Int) {
         if (!initialized) return
         runCatching {
-            mpv.setPropertyDouble("sub-delay", delayMs / 1000.0)
+            withMpv { it.setPropertyDouble("sub-delay", delayMs / 1000.0) }
         }.onFailure {
             Log.w(TAG, "Failed to set subtitle delay on mpv: ${it.message}")
         }
@@ -412,7 +446,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     fun setAudioDelayMs(delayMs: Int) {
         if (!initialized) return
         runCatching {
-            mpv.setPropertyDouble("audio-delay", audioDelayMsToSeconds(delayMs))
+            withMpv { it.setPropertyDouble("audio-delay", audioDelayMsToSeconds(delayMs)) }
         }.onFailure {
             Log.w(TAG, "Failed to set audio delay on mpv (delayMs=$delayMs): ${it.message}")
         }
@@ -424,7 +458,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
      * without restarting video.
      */
     fun applyBluetoothAudioRoute(isBluetooth: Boolean, reloadOutput: Boolean = false) {
-        if (!initialized) return
+        if (!isResponsive()) return
         val wasPaused = !isPlayingNow()
         runCatching {
             mpv.setPropertyString("audio-channels", MpvBluetoothAudioPolicy.audioChannels(isBluetooth))
@@ -508,7 +542,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     fun applySubtitleStyle(style: SubtitleStyleSettings, assStyle: SubtitleStyleSettings) {
         lastAppliedSubtitleStyle = style
         lastAppliedAssSubtitleStyle = assStyle
-        if (!initialized) return
+        if (!isResponsive()) return
         runCatching {
             applySubtitleStyleForCodec(mpv.getPropertyString("current-tracks/sub/codec")?.lowercase(Locale.US))
         }.onFailure {
@@ -596,7 +630,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     fun readPlayerMediaInfo(): PlayerMediaInfo? {
-        if (!initialized) return null
+        if (!isResponsive()) return null
         return mpvMediaInfo { name ->
             runCatching { mpv.getPropertyString(name) }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
         }
@@ -605,7 +639,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     /** True for PQ/HLG video, false for any other transfer, null until mpv knows the video params. */
     fun readVideoIsHdr(): Boolean? {
         if (!initialized) return null
-        val gamma = runCatching { mpv.getPropertyString("video-params/gamma") }.getOrNull()
+        val gamma = observed.string("video-params/gamma")
             ?.trim()
             ?.lowercase(Locale.ROOT)
             ?.takeIf { it.isNotBlank() }
@@ -614,7 +648,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     internal fun subtitleTextMetrics(style: SubtitleStyleSettings): SubtitleTextMetrics? {
-        if (!initialized || width <= 0 || height <= 0 || isAssOrSsaSubtitleSelectedNow()) return null
+        if (width <= 0 || height <= 0 || !isResponsive() || isAssOrSsaSubtitleSelectedNow()) return null
         val fontSize = mpv.getPropertyDouble("sub-font-size") ?: return null
         val unitPx = height / MPV_SUBTITLE_REFERENCE_HEIGHT
         val textSizePx = if (style.usesStyledRenderer) {
@@ -668,7 +702,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     fun selectAudioTrackById(trackId: Int): Boolean {
-        if (!initialized) return false
+        if (!isResponsive()) return false
         return runCatching {
             mpv.setPropertyInt("aid", trackId)
             true
@@ -679,7 +713,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     fun selectSubtitleTrackById(trackId: Int): Boolean {
-        if (!initialized) return false
+        if (!isResponsive()) return false
         return runCatching {
             mpv.setPropertyBoolean("sub-visibility", !styledSubtitlesEnabled)
             mpv.setPropertyInt("sid", trackId)
@@ -691,7 +725,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     fun disableSubtitles(): Boolean {
-        if (!initialized) return false
+        if (!isResponsive()) return false
         return runCatching {
             mpv.setPropertyString("sid", "no")
             mpv.setPropertyBoolean("sub-visibility", false)
@@ -707,8 +741,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         title: String? = null,
         language: String? = null
     ): Boolean {
-        if (!initialized) return false
-        if (url.isBlank()) return false
+        if (url.isBlank() || !isResponsive()) return false
         return runCatching {
             // "cached" avoids duplicate re-loads for the same external subtitle.
             val safeTitle = title?.takeIf { it.isNotBlank() }
@@ -740,7 +773,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         language: String?,
         replaceTrackId: Int?,
     ): Int? {
-        if (!initialized || path.isBlank()) return null
+        if (path.isBlank() || !isResponsive()) return null
         return runCatching {
             val safeTitle = title?.takeIf { it.isNotBlank() }
             val safeLanguage = language?.takeIf { it.isNotBlank() }
@@ -762,7 +795,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
 
     /** Removes an external subtitle track added with [replaceExternalSubtitle]. */
     fun removeSubtitleTrack(trackId: Int): Boolean {
-        if (!initialized) return false
+        if (!isResponsive()) return false
         return runCatching {
             mpv.command("sub-remove", trackId.toString())
             true
@@ -774,7 +807,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
 
     /** The selected subtitle track id, or null when none is selected. */
     fun selectedSubtitleTrackId(): Int? {
-        if (!initialized) return null
+        if (!isResponsive()) return null
         return runCatching { mpv.getPropertyString("sid")?.toIntOrNull() }.getOrNull()
     }
 
@@ -789,7 +822,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
             return
         }
         runCatching {
-            mpv.setPropertyString("slang", languages.joinToString(","))
+            withMpv { it.setPropertyString("slang", languages.joinToString(",")) }
         }.onFailure {
             Log.w(TAG, "Failed to set subtitle language preference: ${it.message}")
         }
@@ -801,8 +834,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
      * can carry close to a hundred tracks, a dozen properties each), or for a few ticks while an
      * audio track still lacks its channel count.
      */
-    fun readTrackSnapshot(): MpvTrackSnapshot {
-        if (!initialized) return MpvTrackSnapshot(emptyList(), emptyList())
+    fun readTrackSnapshot(mpv: MPV): MpvTrackSnapshot {
         val trackCount = runCatching { mpv.getPropertyInt("track-list/count") ?: 0 }
             .getOrDefault(0)
         if (trackCount <= 0) {
@@ -814,7 +846,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         val tracks = if (cached != null && !cached.awaitsChannelCount()) {
             cached.tracks
         } else {
-            readTrackList(trackCount).also {
+            readTrackList(mpv, trackCount).also {
                 cachedTrackList = MpvTrackListCache(
                     path = path,
                     count = trackCount,
@@ -839,7 +871,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     /** The audio and subtitle tracks of the loaded file, without their selection. */
-    private fun readTrackList(trackCount: Int): List<MpvTrack> {
+    private fun readTrackList(mpv: MPV, trackCount: Int): List<MpvTrack> {
         val tracks = mutableListOf<MpvTrack>()
         for (i in 0 until trackCount) {
             val type = mpv.getPropertyString("track-list/$i/type")?.lowercase() ?: continue
@@ -889,8 +921,11 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         return tracks
     }
 
-    fun readChapters(): List<PlayerChapter> {
-        if (!initialized) return emptyList()
+    /** The tracks for a caller that can't wait: none while mpv's core gives no answer. */
+    fun readTrackSnapshotNow(): MpvTrackSnapshot =
+        if (isResponsive()) readTrackSnapshot(mpv) else MpvTrackSnapshot(emptyList(), emptyList())
+
+    fun readChapters(mpv: MPV): List<PlayerChapter> {
         val count = runCatching { mpv.getPropertyInt("chapter-list/count") ?: 0 }.getOrDefault(0)
         if (count <= 0) return emptyList()
         return (0 until count).mapNotNull { i ->
@@ -905,11 +940,13 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     fun releasePlayer() {
         if (!initialized) return
         mpv.removeObserver(failureObserver)
+        mpv.removeObserver(observed)
         playbackFailure.set(null)
         removeCallbacks(aspectReapplyRunnable)
+        // Set first: anything still queued for this instance is skipped.
+        initialized = false
         runCatching { destroy() }
             .onFailure { Log.w(TAG, "Failed to destroy libmpv view cleanly: ${it.message}") }
-        initialized = false
         vpnProxy = null
         originalHttpProxy = null
         hasQueuedInitialMedia = false
@@ -970,8 +1007,12 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     override fun observeProperties() {
-        // Progress is polled by PlayerRuntimeController. Track-list changes are pushed so
-        // the poll can skip re-reading an unchanged track list.
+        // PlayerRuntimeController polls progress from [observed]. "path" stays last: mpv reports
+        // changes in this order, so a new path never shows up next to the previous file's position.
+        for (name in OBSERVED_FLAGS) mpv.observeProperty(name, MPV.mpvFormat.MPV_FORMAT_FLAG)
+        for (name in OBSERVED_NUMBERS) mpv.observeProperty(name, MPV.mpvFormat.MPV_FORMAT_DOUBLE)
+        for (name in OBSERVED_TEXTS) mpv.observeProperty(name, MPV.mpvFormat.MPV_FORMAT_STRING)
+        // Track-list changes are pushed so the poll can skip re-reading an unchanged track list.
         mpv.observeProperty(MPV_TRACK_LIST_PROPERTY, MPV.mpvFormat.MPV_FORMAT_NONE)
         mpv.observeProperty(MPV_SID_PROPERTY, MPV.mpvFormat.MPV_FORMAT_STRING)
         mpv.observeProperty(MPV_SUB_TEXT_PROPERTY, MPV.mpvFormat.MPV_FORMAT_STRING)
@@ -1041,7 +1082,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     private fun readVideoAspectRatio(): Float? {
-        if (!initialized) return null
+        if (!isResponsive()) return null
 
         val directAspect = runCatching {
             mpv.getPropertyDouble("video-out-params/aspect")
@@ -1066,6 +1107,14 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "NuvioMpvSurfaceView"
+        private const val MPV_TIME_POS_PROPERTY = "time-pos/full"
+        private val OBSERVED_FLAGS = listOf(
+            "pause", "paused-for-cache", "core-idle", "eof-reached", "seeking", "seekable", "idle-active"
+        )
+        private val OBSERVED_NUMBERS = listOf(
+            MPV_TIME_POS_PROPERTY, "audio-pts", "audio-delay", "duration/full", "demuxer-cache-duration"
+        )
+        private val OBSERVED_TEXTS = listOf("vid", "video-params/gamma", "path")
         private const val MPV_SUBTITLE_REFERENCE_HEIGHT = 720f
         private const val MPV_SUBTITLE_DEFAULT_MARGIN_X = 25
         private const val MPV_SUBTITLE_INNER_PADDING_RATIO = 0.125f

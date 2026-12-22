@@ -345,6 +345,18 @@ private fun PlayerRuntimeController.attemptMpvAutoRetry(
     return true
 }
 
+/**
+ * Starts the stream again when mpv's core stopped answering, for example inside a stuck decoder.
+ * Returns true when it did.
+ */
+internal fun PlayerRuntimeController.maybeRecoverStuckMpv(view: NuvioMpvSurfaceView): Boolean {
+    if (!view.isCoreStuck()) return false
+    if (_uiState.value.error != null || isReleasingPlayer || mpvErrorRecoveryArmed || isInBackground) return false
+    Log.w(PlayerRuntimeController.TAG, "MPV core gave no answer for ${MpvCoreGate.STUCK_TIMEOUT_MS} ms")
+    handleMpvPlaybackError(source = "core_stuck")
+    return true
+}
+
 internal fun PlayerRuntimeController.maybeRunMpvStartupWatchdog(view: NuvioMpvSurfaceView) {
     if (hasRenderedFirstFrame) return
 
@@ -359,7 +371,7 @@ internal fun PlayerRuntimeController.maybeRunMpvStartupWatchdog(view: NuvioMpvSu
     var idleActive = false
     var cacheProgressing = false
     if (enabled && !waitingForSurface) {
-        idleActive = runCatching { view.mpv.getPropertyBoolean("idle-active") }.getOrNull() == true
+        idleActive = view.isIdleActive()
         if (!idleActive) {
             val cacheSec = runCatching { view.demuxerCacheDurationSec() }.getOrDefault(0.0)
             cacheProgressing = MpvStartupWatchdogPolicy.cacheIsProgressing(mpvLastDemuxerCacheSec, cacheSec)
@@ -448,7 +460,7 @@ private fun PlayerRuntimeController.mpvHttpStatusCodeFromLog(): Int? {
 }
 
 private fun PlayerRuntimeController.mpvCodecContextLine(): String? {
-    val mpv = mpvView?.mpv ?: return null
+    val mpv = mpvView?.takeIf { it.isResponsive() }?.mpv ?: return null
     fun prop(name: String): String? = runCatching {
         mpv.getPropertyString(name)
             ?.trim()

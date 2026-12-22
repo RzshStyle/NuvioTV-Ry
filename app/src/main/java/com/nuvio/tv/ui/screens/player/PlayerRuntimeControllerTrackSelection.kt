@@ -394,7 +394,7 @@ internal fun PlayerRuntimeController.isMpvAddonSubtitleTrackActive(
     if (!isUsingMpvEngine()) return false
 
     val targetTrackId = buildAddonSubtitleTrackId(subtitle)
-    return mpvView?.readTrackSnapshot()?.subtitleTracks?.any { track ->
+    return mpvView?.readTrackSnapshotNow()?.subtitleTracks?.any { track ->
         if (!track.isExternal || !track.isSelected) return@any false
         val normalizedTrackName = track.name.trim()
         normalizedTrackName.equals(targetTrackId, ignoreCase = true) ||
