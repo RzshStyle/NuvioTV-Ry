@@ -952,7 +952,10 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         mpv.setOptionString("tls-verify", "yes")
         mpv.setOptionString("tls-ca-file", "${context.filesDir.path}/cacert.pem")
         mpv.setOptionString("input-default-bindings", "yes")
-        mpv.setOptionString("demuxer-max-bytes", "${64 * 1024 * 1024}")
+        mpv.setOptionString(
+            "demuxer-max-bytes",
+            "${mpvForwardCacheBytes(NuvioExoPlayerPerformanceHelper.getDevicePhysicalRamBytes(context))}"
+        )
         // Already mpv's default, so nothing changes for other streams: stated because Usenet
         // payloads must stay in memory whatever a later default or configuration says.
         mpv.setOptionString("cache-on-disk", "no")
@@ -1162,4 +1165,13 @@ internal fun mpvPlaybackPositionSec(
     if (audioPtsSec == null || seeking) return timePosSec
     val glitchMinSec = MPV_VIDEO_PTS_GLITCH_MIN_SEC + abs(audioDelaySec)
     return if (audioPtsSec - timePosSec > glitchMinSec) audioPtsSec else timePosSec
+}
+
+/**
+ * How far ahead mpv may read. 64 MB is under 9 s of a 60 Mbps 4K film, too little to ride out a
+ * slow moment on Wi-Fi, so devices with plenty of memory (PC boxes) get 512 MB.
+ */
+internal fun mpvForwardCacheBytes(physicalRamBytes: Long): Long {
+    val mb = 1024L * 1024L
+    return if (physicalRamBytes >= 6L * 1024L * mb) 512L * mb else 64L * mb
 }

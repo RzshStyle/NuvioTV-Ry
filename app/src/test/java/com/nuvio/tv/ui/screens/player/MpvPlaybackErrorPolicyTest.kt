@@ -402,6 +402,14 @@ class MpvPlaybackErrorPolicyTest {
         assertTrue(MpvStartupWatchdogPolicy.cacheIsProgressing(previousSec = 1.0, currentSec = 1.3))
     }
 
+    @Test
+    fun forwardCache_growsOnlyWithPlentyOfMemory() {
+        val gb = 1024L * 1024L * 1024L
+        assertEquals(64L * 1024L * 1024L, mpvForwardCacheBytes(0L))
+        assertEquals(64L * 1024L * 1024L, mpvForwardCacheBytes(4L * gb))
+        assertEquals(512L * 1024L * 1024L, mpvForwardCacheBytes(15L * gb))
+    }
+
     private fun endFile(reason: String): MPVNode {
         return MPVNode.MapNode(mapOf("reason" to MPVNode.StringNode(reason)))
     }

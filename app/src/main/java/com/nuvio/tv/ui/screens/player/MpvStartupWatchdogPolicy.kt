@@ -5,7 +5,9 @@ internal object MpvStartupWatchdogPolicy {
     const val SURFACE_WAIT_MS = 8_000L
     const val IDLE_AFTER_LOAD_MS = 4_000L
     const val STALL_TIMEOUT_MS = 20_000L
-    const val ABSOLUTE_TIMEOUT_MS = 30_000L
+    // Mostly reached while the cache keeps growing: a stream that stops arriving fails at the stall
+    // timeout. At 30 s, a large film that was still filling was restarted from nothing, twice.
+    const val ABSOLUTE_TIMEOUT_MS = 90_000L
     const val MIN_CACHE_GROWTH_SEC = 0.25
 
     val surfaceWaitTicks: Int = (SURFACE_WAIT_MS / POLL_INTERVAL_MS).toInt()
