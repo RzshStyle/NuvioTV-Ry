@@ -11,7 +11,9 @@ plugins {
 
 import com.android.build.gradle.internal.tasks.CompileArtProfileTask
 import com.android.build.gradle.internal.tasks.L8DexDesugarLibTask
+import com.android.build.gradle.internal.tasks.MergeNativeLibsTask
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.Properties
 import java.net.URI
 import java.security.MessageDigest
@@ -43,6 +45,33 @@ abstract class EmbedUpdateDexMetadataTask : DefaultTask() {
             "$api=$fileName"
         }
         target.resolve("index.properties").writeText(indexLines.joinToString("\n", postfix = "\n"))
+    }
+}
+
+// MPV's FFmpeg never tells Android how big a compressed picture can be. Decoders that don't say either
+// (the Intel box's c2.ffmpeg ones) then get 1 MB input buffers, and FFmpeg cuts bigger pictures (high
+// bitrate 4K films) into pieces the decoder can't read. FFmpeg has no option for the size, but its
+// "operating_rate" option sends a number to MediaFormat under the key "operating-rate". Nothing here
+// uses that, so the key becomes "max-input-size" (same length). NuvioMpvSurfaceView sets the option.
+fun patchMpvDecoderInputSize(nativeLibs: File) {
+    fun positions(text: String, key: String) =
+        generateSequence(text.indexOf(key)) { text.indexOf(key, it + 1) }.takeWhile { it >= 0 }.toList()
+
+    val libs = nativeLibs.walkTopDown().filter { it.name == "libavcodec.so" }.toList()
+    if (libs.isEmpty()) throw GradleException("libavcodec.so is missing from $nativeLibs")
+    for (lib in libs) {
+        val text = String(lib.readBytes(), Charsets.ISO_8859_1)
+        val original = positions(text, "\u0000operating-rate\u0000")
+        // The merge task only rewrites libraries that changed, so this one may be done already.
+        if (original.isEmpty() && positions(text, "\u0000max-input-size\u0000").size == 1) continue
+        if (original.size != 1) {
+            throw GradleException("Expected one \"operating-rate\" key in $lib; check MPV's FFmpeg version")
+        }
+        RandomAccessFile(lib, "rw").use {
+            it.seek(original.single() + 1L)
+            it.write("max-input-size".toByteArray(Charsets.US_ASCII))
+        }
+        println("MPV decoder input size: patched ${lib.relativeTo(nativeLibs)}")
     }
 }
 
@@ -468,6 +497,12 @@ androidComponents {
             })
         }
         variant.sources.assets?.addGeneratedSourceDirectory(embedTask, EmbedUpdateDexMetadataTask::outputDirectory)
+    }
+}
+
+tasks.withType<MergeNativeLibsTask>().configureEach {
+    if (!name.endsWith("AndroidTestNativeLibs")) {
+        doLast { patchMpvDecoderInputSize(outputDir.get().asFile) }
     }
 }
 

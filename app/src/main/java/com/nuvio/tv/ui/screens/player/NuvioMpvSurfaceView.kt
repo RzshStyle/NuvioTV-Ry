@@ -1,6 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
 import android.content.Context
+import android.media.MediaCodecList
 import android.util.AttributeSet
 import android.util.Log
 import android.util.TypedValue
@@ -984,6 +985,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         )
         appliedHi10pGnextSoftwareFallback = hi10pGnextSoftwareFallbackActive
         mpv.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
+        mpvVideoDecoderOptions(androidDecoderNames)?.let { mpv.setOptionString("vd-lavc-o", it) }
         mpv.setOptionString("ao", "audiotrack,opensles")
         mpv.setOptionString("audio-set-media-role", "yes")
         mpv.setOptionString("tls-verify", "yes")
@@ -1224,3 +1226,19 @@ internal fun mpvForwardCacheBytes(physicalRamBytes: Long): Long {
     val mb = 1024L * 1024L
     return if (physicalRamBytes >= 6L * 1024L * mb) 512L * mb else 64L * mb
 }
+
+/** The device's decoder names. They don't change while the app runs, and listing them is slow. */
+private val androidDecoderNames: List<String> by lazy {
+    runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filterNot { it.isEncoder }.map { it.name }
+    }.getOrDefault(emptyList())
+}
+
+/**
+ * PC boxes decode with c2.ffmpeg decoders, which don't declare how big a compressed picture can be.
+ * Android then allows 1 MB, and the bigger pictures of high bitrate 4K films reach the decoder in
+ * pieces it can't read. Ask for 16 MB there. Other decoders declare their own size and are left alone.
+ * "operating_rate" carries the size: see patchMpvDecoderInputSize in app/build.gradle.kts.
+ */
+internal fun mpvVideoDecoderOptions(decoderNames: List<String>): String? =
+    if (decoderNames.any { it.startsWith("c2.ffmpeg.") }) "operating_rate=${16 * 1024 * 1024}" else null

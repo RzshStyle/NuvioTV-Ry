@@ -31,7 +31,7 @@ class SportsChannelIndexCacheTest {
         "Detroit Lions at Pittsburgh Steelers", null, null,
         Side(TeamInfo("football/nfl", "1", "Detroit Lions", "Detroit Lions", "DET", null, null, null, null), null, null, false, false),
         Side(TeamInfo("football/nfl", "2", "Pittsburgh Steelers", "Pittsburgh Steelers", "PIT", null, null, null, null), null, null, false, true))),
-        channels, emptyMap(), 0, SportsSettings(), now)
+        channels, emptyMap(), shiftMs = 0, settings = SportsSettings(), now = now)
 
     @Before fun setup() {
         val context = RuntimeEnvironment.getApplication()
