@@ -217,7 +217,7 @@ class SportsChannelIndexTest {
         // Race-weekend slots deliberately bypass the result cache. The parity fixture covers
         // those separately; this benchmark needs cacheable slots to measure real cache hits.
         val input = input(channels).let { request -> SportsMatcher.Input(request.events.filter { it.id == "nfl" },
-            request.channels, request.quality, request.shiftMs, request.settings, request.now) }
+            request.channels, request.quality, shiftMs = request.shiftMs, settings = request.settings, now = request.now) }
         data class Results(val days: Map<Long, List<SportsEvent>>, val matches: Map<String, List<ChannelMatch>>)
         fun read(matcher: SportsMatcher, words: List<String> = followed) = Results(
             matcher.guideEventsDays(days, leagues, words, channels.associateBy { it.key }, 0, now), matcher.match(input).matches)
