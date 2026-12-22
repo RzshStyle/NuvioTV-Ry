@@ -61,7 +61,7 @@ internal fun PlayerRuntimeController.scheduleSourceBadgeApplication() {
                     badgedByKey[s.sourceBadgeMergeKey()] ?: s
                 }
                 val selectedAddon = current.sourceSelectedAddonFilter
-                val fullFiltered = updatedAll.filterByAddon(selectedAddon)
+                val fullFiltered = updatedAll.filterByAddon(selectedAddon, maxFileGb())
                 sourceFilterFullList = fullFiltered
                 val pageEnd = current.sourceFilteredStreams.size.coerceAtMost(fullFiltered.size)
                     .coerceAtLeast(SOURCE_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
@@ -93,7 +93,7 @@ internal fun PlayerRuntimeController.scheduleEpisodeBadgeApplication() {
             val selectedAddon = current.episodeSelectedAddonFilter
             current.copy(
                 episodeAllStreams = badgedStreams,
-                episodeFilteredStreams = if (selectedAddon == null) badgedStreams else badgedStreams.filter { it.addonName == selectedAddon }
+                episodeFilteredStreams = badgedStreams.filterByAddon(selectedAddon, maxFileGb())
             )
         }
     }
@@ -286,11 +286,7 @@ internal fun PlayerRuntimeController.loadSourceStreams(forceRefresh: Boolean) {
                             availableAddons
                         }
                         val selectedAddon = it.sourceSelectedAddonFilter
-                        val filteredStreams = if (selectedAddon == null) {
-                            badgePreserved
-                        } else {
-                            badgePreserved.filter { stream -> stream.addonName == selectedAddon }
-                        }
+                        val filteredStreams = badgePreserved.filterByAddon(selectedAddon, maxFileGb())
                         sourceFilterFullList = filteredStreams
                         val paginatedStreams = if (filteredStreams.size > SOURCE_FILTER_PAGE_SIZE) {
                             filteredStreams.subList(0, SOURCE_FILTER_PAGE_SIZE)
@@ -395,7 +391,7 @@ private fun PlayerRuntimeController.replacePreparedSourceStream(
             state
         } else {
             val selectedAddon = state.sourceSelectedAddonFilter
-            val fullFiltered = updatedStreams.filterByAddon(selectedAddon)
+            val fullFiltered = updatedStreams.filterByAddon(selectedAddon, maxFileGb())
             sourceFilterFullList = fullFiltered
             val pageEnd = state.sourceFilteredStreams.size.coerceAtMost(fullFiltered.size)
                 .coerceAtLeast(SOURCE_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
@@ -425,11 +421,7 @@ internal fun PlayerRuntimeController.dismissSourcesPanel() {
 
 internal fun PlayerRuntimeController.filterSourceStreamsByAddon(addonName: String?) {
     val allStreams = _uiState.value.sourceAllStreams
-    val fullFiltered = if (addonName == null) {
-        allStreams
-    } else {
-        allStreams.filter { it.addonName == addonName }
-    }
+    val fullFiltered = allStreams.filterByAddon(addonName, maxFileGb())
     sourceFilterFullList = fullFiltered
     val paginatedStreams = if (fullFiltered.size > SOURCE_FILTER_PAGE_SIZE) {
         fullFiltered.subList(0, SOURCE_FILTER_PAGE_SIZE)
@@ -1460,11 +1452,7 @@ internal fun PlayerRuntimeController.loadStreamsForEpisode(
                     val allStreams = addonStreams.flatMap { it.streams }
                     val availableAddons = addonStreams.map { it.addonName }
                     val currentFilter = _uiState.value.episodeSelectedAddonFilter
-                    val filteredStreams = if (currentFilter == null) {
-                        allStreams
-                    } else {
-                        allStreams.filter { it.addonName == currentFilter }
-                    }
+                    val filteredStreams = allStreams.filterByAddon(currentFilter, maxFileGb())
                     _uiState.update {
                         it.copy(
                             isLoadingEpisodeStreams = false,
@@ -1590,7 +1578,7 @@ private fun PlayerRuntimeController.replacePreparedEpisodeStream(
             val selectedAddon = state.episodeSelectedAddonFilter
             state.copy(
                 episodeAllStreams = updatedStreams,
-                episodeFilteredStreams = updatedStreams.filterByAddon(selectedAddon)
+                episodeFilteredStreams = updatedStreams.filterByAddon(selectedAddon, maxFileGb())
             )
         }
     }
@@ -1615,12 +1603,14 @@ private fun PlayerRuntimeController.replacePreparedFlatStreams(
     ).firstOrNull()?.streams ?: streams
 }
 
-private fun List<Stream>.filterByAddon(addonName: String?): List<Stream> =
-    if (addonName == null) {
-        this
-    } else {
-        filter { it.addonName == addonName }
-    }
+/** The links of one view (All, or one source), without those over the Largest file size setting. */
+internal fun List<Stream>.filterByAddon(addonName: String?, maxFileGb: Int): List<Stream> =
+    com.nuvio.tv.core.player.StreamSizeLimit.forList(
+        if (addonName == null) this else filter { it.addonName == addonName },
+        maxFileGb
+    )
+
+internal fun PlayerRuntimeController.maxFileGb(): Int = currentPlayerSettingsForReport.streamQualityRules.sizeMaxGb
 
 internal fun PlayerRuntimeController.reloadEpisodeStreams() {
     val state = _uiState.value
@@ -2247,7 +2237,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     sourceOrder,
                     preferredServerNames
                 )
-                val allStreams = orderedStreams.flatMap { it.streams }
+                val allStreams = com.nuvio.tv.core.player.StreamSizeLimit.within(
+                    orderedStreams.flatMap { it.streams }, playerSettings.streamQualityRules.sizeMaxGb
+                )
                 // Early: binge group + filename match (most precise)
                 val nextFilename = com.nuvio.tv.core.player.FilenameEpisodeMatcher.buildNextFilename(
                     filename = currentFilename.orEmpty(),
@@ -2299,7 +2291,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     sourceOrder,
                     preferredServerNames
                 )
-                return orderedStreams.flatMap { it.streams }.firstOrNull { stream ->
+                return com.nuvio.tv.core.player.StreamSizeLimit.within(
+                    orderedStreams.flatMap { it.streams }, playerSettings.streamQualityRules.sizeMaxGb
+                ).firstOrNull { stream ->
                     !stream.isExternal() &&
                         com.nuvio.tv.core.player.FilenameEpisodeMatcher.matches(
                             stream.behaviorHints?.filename, nextFilename

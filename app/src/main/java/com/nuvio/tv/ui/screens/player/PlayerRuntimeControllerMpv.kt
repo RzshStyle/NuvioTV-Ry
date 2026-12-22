@@ -137,6 +137,7 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
             ?: (_uiState.value.pendingSeekPosition?.coerceAtLeast(0L) ?: 0L)
         playbackAnalyticsDiagnostics.setStartupStartPosition(initialResumePosition)
         view.setMedia(url, headers, initialResumePosition)
+        saveMpvPlaybackForSpeedTest(url, headers, durationMs = 0L)
         playbackAnalyticsDiagnostics.recordRawEventLine(
             "PLAYER_INIT: engine=MPV host=${url.safeMpvTraceHost()} " +
                 "playbackSpeed=${_uiState.value.playbackSpeed} resumePositionMs=$initialResumePosition"
@@ -217,6 +218,32 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
             )
         }
     }
+}
+
+/**
+ * Keeps the played link for Settings > Advanced's last played stream speed test, as ExoPlayer does.
+ * Saved as soon as the film opens, so one that never starts can be tested too.
+ */
+internal fun PlayerRuntimeController.saveMpvPlaybackForSpeedTest(
+    url: String,
+    headers: Map<String, String>,
+    durationMs: Long
+) {
+    val sizeBytes = currentVideoSize ?: 0L
+    val diagnostics = com.nuvio.tv.core.player.LastPlaybackDiagnostics(
+        timestampMs = System.currentTimeMillis(),
+        host = url.safeMpvTraceHost(),
+        streamUrl = url,
+        headersJson = org.json.JSONObject(headers).toString(),
+        durationMs = durationMs,
+        videoBitrate = if (sizeBytes > 0L && durationMs > 0L) {
+            (sizeBytes * 8_000.0 / durationMs).toInt()
+        } else {
+            -1
+        },
+        result = if (durationMs > 0L) "Played" else "Pending"
+    )
+    scope.launch { runCatching { playerSettingsDataStore.setLastPlaybackDiagnostics(diagnostics) } }
 }
 
 internal fun PlayerRuntimeController.releaseMpvPlayer() {

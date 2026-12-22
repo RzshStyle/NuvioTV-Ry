@@ -117,6 +117,7 @@ object StreamAutoPlaySelector {
         lowQualityGroups: LowQualityGroups = LowQualityGroups.PUSH_DOWN
     ): Stream? {
         if (streams.isEmpty()) return null
+        val maxFileGb = qualityRules?.sizeMaxGb ?: 0
 
         val effectiveSource = if (!AppFeaturePolicy.pluginsEnabled && source == StreamAutoPlaySource.ENABLED_PLUGINS_ONLY) {
             StreamAutoPlaySource.INSTALLED_ADDONS_ONLY
@@ -139,7 +140,7 @@ object StreamAutoPlaySelector {
                 !com.nuvio.tv.livetv.ondemand.OnDemandStreams.autoPlayAllowed &&
                 preferredBingeGroup?.trim() != com.nuvio.tv.livetv.ondemand.OnDemandStreams.BINGE_GROUP
         }
-        val candidateStreams = sourceScopedStreams.filter { stream ->
+        val allowedStreams = sourceScopedStreams.filter { stream ->
             if (stream.serverTarget != null) {
                 true
             } else if (isAddonStream(stream)) {
@@ -148,6 +149,7 @@ object StreamAutoPlaySelector {
                 selectedPlugins.isEmpty() || stream.addonName in selectedPlugins
             }
         }
+        val candidateStreams = StreamSizeLimit.forAutoPlay(allowedStreams.filter { isPlayable(it) }, maxFileGb)
         // Binge group matching takes priority over mode and source filters — even in MANUAL mode,
         // a persisted binge group should auto-play without showing the picker.
         // Search ALL streams, not just candidateStreams, since binge group reuse should
@@ -155,16 +157,17 @@ object StreamAutoPlaySelector {
         // filter would otherwise drop a plugin result set and open the sidebar.
         val targetBingeGroup = preferredBingeGroup?.trim().orEmpty()
         if (preferBingeGroupInSelection && targetBingeGroup.isNotEmpty()) {
+            val bingeStreams = StreamSizeLimit.within(streams, maxFileGb)
             // Best quality: when several links share the binge group, take the best of them.
             val sameGroup = if (mode == StreamAutoPlayMode.QUALITY_RANK) {
-                streams.filter { !it.isExternal() && it.behaviorHints?.bingeGroup == targetBingeGroup && isPlayable(it) }
+                bingeStreams.filter { !it.isExternal() && it.behaviorHints?.bingeGroup == targetBingeGroup && isPlayable(it) }
             } else {
                 emptyList()
             }
             val bingeGroupMatch = if (sameGroup.size > 1) {
                 StreamQualityRank.rank(sameGroup, qualityRules, lowQualityGroups).firstOrNull()
             } else {
-                selectBingeGroupMatch(streams, targetBingeGroup)
+                selectBingeGroupMatch(bingeStreams, targetBingeGroup)
             }
             if (bingeGroupMatch != null) return bingeGroupMatch
             // When bingeGroupOnly is set (MANUAL mode with only binge-group
@@ -181,9 +184,9 @@ object StreamAutoPlaySelector {
 
         return when (mode) {
             StreamAutoPlayMode.MANUAL -> null
-            StreamAutoPlayMode.FIRST_STREAM -> candidateStreams.firstOrNull { isPlayable(it) }
+            StreamAutoPlayMode.FIRST_STREAM -> candidateStreams.firstOrNull()
             StreamAutoPlayMode.QUALITY_RANK ->
-                StreamQualityRank.rank(candidateStreams.filter { isPlayable(it) }, qualityRules, lowQualityGroups).firstOrNull()
+                StreamQualityRank.rank(candidateStreams, qualityRules, lowQualityGroups).firstOrNull()
             StreamAutoPlayMode.REGEX_MATCH -> {
                 val pattern = regexPattern.trim()
 
@@ -206,8 +209,6 @@ object StreamAutoPlaySelector {
 
                 // 1. Build list of ALL regex‑matching streams
                 val matchingStreams = candidateStreams.filter { stream ->
-                    if (!isPlayable(stream)) return@filter false
-
                     val searchableText = buildString {
                         append(stream.addonName).append(' ')
                         append(stream.name.orEmpty()).append(' ')
@@ -229,7 +230,7 @@ object StreamAutoPlaySelector {
                 }
 
                 if (matchingStreams.isEmpty()) return null
-                matchingStreams.firstOrNull { isPlayable(it) }
+                matchingStreams.firstOrNull()
             }
 
         }

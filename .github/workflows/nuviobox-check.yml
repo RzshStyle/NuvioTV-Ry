@@ -78,3 +78,61 @@ jobs:
           name: NuvioPlus-TV
           path: app/build/outputs/apk/full/release/*.apk
           retention-days: 7
+
+  # Source picking and file size rules, side by side with the APK.
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: vpn-android/native/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Write app keys
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+        run: |
+          : > keys.properties
+          add() { if [ -n "$2" ]; then echo "$1=$2" >> keys.properties; fi; }
+          add NUVIO_SUPABASE_URL "https://api.nuvio.tv"
+          add NUVIO_SUPABASE_ANON_KEY "sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
+          add TMDB_API_KEY "$TMDB_API_KEY"
+          add TRAKT_CLIENT_ID "$TRAKT_CLIENT_ID"
+          add TRAKT_CLIENT_SECRET "$TRAKT_CLIENT_SECRET"
+          add INTRODB_API_URL "https://api.introdb.app/"
+          cp keys.properties local.properties
+          cp keys.properties local.dev.properties
+          rm keys.properties
+          echo "Keys set:"; cut -d= -f1 local.properties
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew :app:testFullDebugUnitTest --console=plain \
+            --tests '*StreamSizeLimitTest' --tests '*StreamAutoPlaySelectorTest' \
+            --tests '*StreamQualityRankTest' --tests '*SourceFallbackTest' \
+            --tests '*StreamSourceRecoveryTest' --tests '*DirectDebridStream*' 2>&1 | tee test.log
+
+      - name: Errors
+        if: failure()
+        run: |
+          grep -nE '^e: |error:|What went wrong|FAILED' -A5 test.log | head -100 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: app/build/test-results/testFullDebugUnitTest/*.xml
+          retention-days: 7

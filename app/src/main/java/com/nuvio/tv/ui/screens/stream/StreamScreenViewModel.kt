@@ -543,7 +543,12 @@ class StreamScreenViewModel @Inject constructor(
                 val cached = streamLinkCacheDataStore.getValid(
                     contentKey = streamCacheKey,
                     maxAgeMs = playerSettings.streamReuseLastLinkCacheHours * 60L * 60L * 1000L
-                )
+                )?.takeUnless {
+                    // Over the Largest file size set since: choose again instead of reopening it.
+                    com.nuvio.tv.core.player.StreamSizeLimit.exceeds(
+                        it.videoSize, playerSettings.streamQualityRules.sizeMaxGb
+                    )
+                }
                 // A Usenet release opens again like a chosen result, with today's providers, unless
                 // it has failed since or no provider is enabled; the list then shows as usual.
                 val cachedUsenet = cached?.nzbUrl?.let { nzbUrl ->
@@ -709,10 +714,13 @@ class StreamScreenViewModel @Inject constructor(
                             persistedFilename
                         }
                     } else null
+                    val sizedStreams = com.nuvio.tv.core.player.StreamSizeLimit.within(
+                        allStreams, playerSettings.streamQualityRules.sizeMaxGb
+                    )
                     // Try binge group + filename first
                     val bingeAndFilename = if (nextFilename != null) {
                         StreamAutoPlaySelector.selectEarlyBingeGroupMatch(
-                            allStreams.filter { stream ->
+                            sizedStreams.filter { stream ->
                                 !stream.isExternal() &&
                                     com.nuvio.tv.core.player.FilenameEpisodeMatcher.matches(
                                         stream.behaviorHints?.filename, nextFilename
@@ -724,7 +732,7 @@ class StreamScreenViewModel @Inject constructor(
                     // Try binge group + infoHash when filename match failed or was unavailable
                     val bingeAndInfoHash = if (bingeAndFilename == null && persistedInfoHash != null) {
                         StreamAutoPlaySelector.selectEarlyBingeGroupMatch(
-                            allStreams.filter { stream ->
+                            sizedStreams.filter { stream ->
                                 !stream.isExternal() &&
                                     stream.infoHash?.equals(persistedInfoHash, ignoreCase = true) == true
                             },
@@ -1408,7 +1416,7 @@ class StreamScreenViewModel @Inject constructor(
                 unplayable::played, availableFirst, unplayable::sibling)
             if (groups == state.addonStreams) return@updateUiStateIfChanged state
             val allStreams = groups.flatMap { it.streams }
-            val fullFiltered = state.selectedAddonFilter?.let { filter -> allStreams.filter { it.addonName == filter } } ?: allStreams
+            val fullFiltered = viewOf(allStreams, state.selectedAddonFilter)
             streamFilterFullList = fullFiltered
             val pageEnd = state.filteredStreams.size.coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
                 .coerceAtMost(fullFiltered.size)
@@ -1443,10 +1451,14 @@ class StreamScreenViewModel @Inject constructor(
      */
     private fun viewOf(all: List<Stream>, addonName: String?): List<Stream> {
         val chosen = if (addonName == null) all else all.filter { it.addonName == addonName }
-        if (!listSortBestFirst || all.isEmpty()) return groupStreamsByProvider(chosen)
+        if (!listSortBestFirst || all.isEmpty()) return groupStreamsByProvider(
+            com.nuvio.tv.core.player.StreamSizeLimit.forList(chosen, listQualityRules?.sizeMaxGb ?: 0)
+        )
         val order = listOrder
         if (order == null || !order.covers(all)) scheduleListOrder(all)
-        return order?.takeIf { it.covers(chosen) }?.apply(chosen) ?: groupStreamsByProvider(chosen)
+        return order?.takeIf { it.covers(chosen) }?.apply(chosen) ?: groupStreamsByProvider(
+            com.nuvio.tv.core.player.StreamSizeLimit.forList(chosen, listQualityRules?.sizeMaxGb ?: 0)
+        )
     }
 
     private fun scheduleListOrder(all: List<Stream>) {

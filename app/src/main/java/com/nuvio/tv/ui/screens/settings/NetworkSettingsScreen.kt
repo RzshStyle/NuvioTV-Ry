@@ -68,6 +68,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
+import com.nuvio.tv.core.player.StreamSizeLimit
 import com.nuvio.tv.data.local.Dv7HandlingMode
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.domain.model.ExperienceMode
@@ -766,6 +767,34 @@ fun AdvancedSettingsContent(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // The film source's own speed says more than the internet connection's, so it wins once measured.
+        val sourceSuggestion = StreamSizeLimit.suggestedMaxGb(streamBaselineSpeed)
+        val suggestedGb = sourceSuggestion
+            ?: StreamSizeLimit.suggestedMaxGb(downloadMbps.takeIf { testState == NetworkTestState.Done })
+        if (suggestedGb != null) {
+            item(key = "size_suggestion") {
+                val rules = dvPlayerSettings.streamQualityRules
+                val inUse = rules.sizeMaxGb == suggestedGb
+                SettingsGroupCard(modifier = Modifier.fillMaxWidth()) {
+                    SettingsActionRow(
+                        title = stringResource(
+                            if (inUse) R.string.stream_size_suggestion_in_use else R.string.stream_size_suggestion_use,
+                            suggestedGb
+                        ),
+                        subtitle = stringResource(
+                            if (sourceSuggestion != null) R.string.stream_size_suggestion_source
+                            else R.string.stream_size_suggestion_internet,
+                            suggestedGb
+                        ),
+                        value = maxSizeLabel(rules.sizeMaxGb),
+                        onClick = {
+                            if (!inUse) scope.launch { playbackVm.setStreamQualityRules(rules.withMaxSize(suggestedGb)) }
+                        }
+                    )
                 }
             }
         }

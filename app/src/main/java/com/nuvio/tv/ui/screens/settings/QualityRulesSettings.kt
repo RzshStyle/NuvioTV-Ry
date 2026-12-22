@@ -13,6 +13,8 @@ import androidx.compose.ui.unit.dp
 import com.nuvio.tv.R
 import com.nuvio.tv.core.debrid.TrashReleaseGroups
 import com.nuvio.tv.core.player.LowQualityGroups
+import com.nuvio.tv.core.player.QualityRules
+import com.nuvio.tv.core.player.StreamSizeLimit
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.StreamListSort
 import com.nuvio.tv.domain.model.DebridStreamAudioChannel
@@ -39,6 +41,13 @@ internal fun QualityRulesRows(
     var picker by remember { mutableStateOf<QualityPicker?>(null) }
     val rules = settings.streamQualityRules
     fun save(next: DebridStreamPreferences) = onUpdate { setStreamQualityRules(next) }
+
+    SettingsActionRow(
+        title = stringResource(R.string.stream_max_size_title),
+        subtitle = stringResource(R.string.stream_max_size_subtitle),
+        value = maxSizeLabel(rules.sizeMaxGb),
+        onClick = { picker = QualityPicker.MaxSize }
+    )
 
     SettingsActionRow(
         title = stringResource(R.string.quality_rules_title),
@@ -71,10 +80,10 @@ internal fun QualityRulesRows(
             onClick = { picker = QualityPicker.TrustedGroups }
         )
         SettingsActionRow(
-            title = stringResource(R.string.debrid_stream_size_range_title),
-            subtitle = stringResource(R.string.debrid_stream_size_range_subtitle),
-            value = sizeRangeLabel(rules.sizeMinGb, rules.sizeMaxGb, context),
-            onClick = { picker = QualityPicker.SizeRange }
+            title = stringResource(R.string.quality_min_size_title),
+            subtitle = stringResource(R.string.quality_min_size_subtitle),
+            value = sizeRangeLabel(rules.sizeMinGb, 0, context),
+            onClick = { picker = QualityPicker.MinSize }
         )
         ruleRows(rules, context).forEach { row ->
             SettingsActionRow(
@@ -88,7 +97,13 @@ internal fun QualityRulesRows(
             title = stringResource(R.string.quality_rules_reset_title),
             subtitle = stringResource(R.string.quality_rules_reset_subtitle),
             value = stringResource(R.string.layout_reset_default),
-            onClick = { onUpdate { resetStreamQualityRules() } }
+            onClick = {
+                onUpdate {
+                    resetStreamQualityRules()
+                    // The largest file size has its own row, so it stays as set.
+                    if (rules.sizeMaxGb > 0) setStreamQualityRules(QualityRules.DEFAULT.copy(sizeMaxGb = rules.sizeMaxGb))
+                }
+            }
         )
     }
 
@@ -134,13 +149,32 @@ internal fun QualityRulesRows(
             },
             onDismiss = { picker = null }
         )
-        QualityPicker.SizeRange -> DebridSizeRangeDialog(
-            selectedValue = rules.sizeMinGb to rules.sizeMaxGb,
-            onSelected = { value ->
-                save(rules.copy(sizeMinGb = value.first, sizeMaxGb = value.second))
+        QualityPicker.MaxSize -> SettingsSingleChoiceDialog(
+            title = stringResource(R.string.stream_max_size_title),
+            options = (StreamSizeLimit.CHOICES_GB + rules.sizeMaxGb).distinct().sorted()
+                .map { SettingsPickerOption(it, maxSizeLabel(it)) },
+            selectedValue = rules.sizeMaxGb,
+            onOptionSelected = { value ->
+                save(rules.withMaxSize(value))
                 picker = null
             },
-            onDismiss = { picker = null }
+            onDismiss = { picker = null },
+            width = 420.dp,
+            maxHeight = 360.dp
+        )
+        QualityPicker.MinSize -> SettingsSingleChoiceDialog(
+            title = stringResource(R.string.quality_min_size_title),
+            options = (MIN_SIZE_CHOICES_GB + rules.sizeMinGb).distinct().sorted()
+                .filter { rules.sizeMaxGb <= 0 || it < rules.sizeMaxGb || it == 0 }
+                .map { SettingsPickerOption(it, sizeRangeLabel(it, 0, context)) },
+            selectedValue = rules.sizeMinGb,
+            onOptionSelected = { value ->
+                save(rules.copy(sizeMinGb = value))
+                picker = null
+            },
+            onDismiss = { picker = null },
+            width = 420.dp,
+            maxHeight = 320.dp
         )
         is QualityPicker.Rule -> RuleDialog(
             picker = p.picker,
@@ -159,9 +193,20 @@ private sealed interface QualityPicker {
     data object ListSort : QualityPicker
     data object LowQuality : QualityPicker
     data object TrustedGroups : QualityPicker
-    data object SizeRange : QualityPicker
+    data object MaxSize : QualityPicker
+    data object MinSize : QualityPicker
     data class Rule(val picker: DebridStreamPicker) : QualityPicker
 }
+
+private val MIN_SIZE_CHOICES_GB = listOf(0, 1, 2, 5, 10, 20)
+
+/** [maxGb] as the largest file size (0: no limit), dropping a smallest size it would rule out. */
+internal fun DebridStreamPreferences.withMaxSize(maxGb: Int): DebridStreamPreferences =
+    copy(sizeMaxGb = maxGb, sizeMinGb = if (maxGb in 1..sizeMinGb) 0 else sizeMinGb)
+
+@Composable
+internal fun maxSizeLabel(maxGb: Int): String =
+    if (maxGb <= 0) stringResource(R.string.stream_max_size_none) else stringResource(R.string.stream_max_size_value, maxGb)
 
 @Composable
 private fun lowQualityLabel(value: LowQualityGroups): String = stringResource(

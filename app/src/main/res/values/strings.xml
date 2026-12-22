@@ -3499,6 +3499,16 @@
     <string name="collections_editor_tmdb_collection_fallback">TMDB Collection %1$d</string>
 
     <!-- Stream Throughput Speed & Chunk Diagnostic Test -->
+    <string name="stream_max_size_title">Largest file size</string>
+    <string name="stream_max_size_subtitle">Hides larger files in every source list, and auto-play skips them. Files that don\'t say their size still show. For a suggested size, run a speed test in Advanced.</string>
+    <string name="stream_max_size_none">No limit</string>
+    <string name="stream_max_size_value">%1$d GB</string>
+    <string name="quality_min_size_title">Smallest file size</string>
+    <string name="quality_min_size_subtitle">Leave out files smaller than this.</string>
+    <string name="stream_size_suggestion_use">Set largest file size to %1$d GB</string>
+    <string name="stream_size_suggestion_in_use">Largest file size is set to %1$d GB</string>
+    <string name="stream_size_suggestion_source">At this source\'s speed, two-hour films up to about %1$d GB should play smoothly.</string>
+    <string name="stream_size_suggestion_internet">Your connection can handle two-hour films up to about %1$d GB, but the film\'s source may be slower. For a better guide, play a film, then run the last played stream test.</string>
     <string name="stream_test_section_header">Stream Throughput Diagnostics</string>
     <string name="stream_test_card_title">Run Last Played Stream Speed Test</string>
     <string name="stream_test_server_label">Server: %1$s</string>
